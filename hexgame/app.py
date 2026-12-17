@@ -1,5 +1,6 @@
 """Interface Pygame, dessinée sans image ni police à télécharger."""
 
+
 import copy
 import math
 from concurrent.futures import ThreadPoolExecutor
@@ -398,7 +399,7 @@ class HexApp:
                         "{}×{}".format(size, size), self.selected_size == size)
         self.text("Adversaire", 866, 525, 14, TEXT)
         self.button("local", (866, 553, 127, 38), "À deux", not self.selected_ai)
-        self.button("ai", (1001, 553, 127, 38), "Ordi à règles", self.selected_ai)
+        self.button("ai", (1001, 553, 127, 38), "Ordi neuronal", self.selected_ai)
         self.button("new", (866, 611, 262, 44), "Nouvelle partie", primary=True)
         self.button("undo", (866, 668, 262, 38), "Annuler le dernier tour",
                     enabled=bool(self.game.history))

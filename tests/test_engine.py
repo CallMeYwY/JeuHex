@@ -98,6 +98,11 @@ class HexRulesTests(unittest.TestCase):
 
 
 class ComputerTests(unittest.TestCase):
+    def test_neural_model_returns_a_legal_move(self):
+        game = HexGame(9)
+        action = choose_action(game)
+        self.assertIn(action, game.legal_moves())
+
     def test_ai_takes_immediate_win_without_mutating_board(self):
         game = HexGame(9)
         for r in range(8):
