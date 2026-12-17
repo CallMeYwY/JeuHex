@@ -2,17 +2,21 @@
 
 import copy
 import math
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pygame
 import pygame.gfxdraw
 
-from IA import PLAYERS, SEMIFINALS
+from IA import PLAYERS, PROFILES, SEMIFINALS
 
 from .ai import choose_action, trace_decision
 from .decision_view import DecisionView, column_label
 from .engine import BLUE, RED, HexGame
 from .evaluation import position_score
+from .neural import HexNetPlayer
 
 WIDTH, HEIGHT = 1180, 800
 BG = (15, 22, 33)
@@ -27,6 +31,7 @@ AZURE = (101, 177, 249)
 MINT = (158, 221, 197)
 COLORS = {RED: CORAL, BLUE: AZURE}
 MODES = {"local": "À deux", "ai": "Ordi à règles",
+         "hexnet": "Défier HexNet",
          "duel": "Duel IA", "tournament": "Tournoi IA"}
 CUSTOM_SIZE_MIN = 3
 
@@ -80,7 +85,7 @@ class BoardLayout:
 class HexApp:
     window_title = "HEX — Jeu de connexion"
 
-    def __init__(self, size=9, versus_ai=False):
+    def __init__(self, size=9, versus_ai=False, profile=None):
         pygame.display.init()
         pygame.font.init()
         desktop = pygame.display.get_desktop_sizes()[0]
@@ -104,9 +109,13 @@ class HexApp:
         self.custom_size_text = ""
         self.custom_size_selected = False
         self.editing_size = False
-        self.versus_ai = versus_ai
-        self.selected_ai = versus_ai
-        self.selected_arena = None
+        self.versus_ai = versus_ai or profile is not None
+        self.selected_mode = "hexnet" if profile else ("ai" if versus_ai else "local")
+        self.selected_profile = profile or PROFILES[0]
+        self.solo_profile = profile
+        self.arena_hexnet = False
+        self.neural_players = {profile: HexNetPlayer(profile)} if profile else {}
+        self.trainer = None
         self.duel_players = ["user1", "user2"]
         self.match_players = None
         self.tournament_results = None
@@ -174,7 +183,7 @@ class HexApp:
         if self.match_players:
             return self.match_players[player - 1]
         if self.versus_ai:
-            return "Vous" if player == 1 else "Ordinateur"
+            return "Vous" if player == 1 else (self.solo_profile or "Ordinateur")
         return "Joueur {}".format(player)
 
     @property
@@ -189,12 +198,18 @@ class HexApp:
         self.notice_until = pygame.time.get_ticks() + 3200
 
     def new_game(self):
-        self.versus_ai = self.selected_ai
-        self.tournament_results = [] if self.selected_arena == "tournament" else None
+        self.versus_ai = self.selected_mode in ("ai", "hexnet")
+        self.tournament_results = [] if self.selected_mode == "tournament" else None
         self.match_players = {
             "duel": tuple(self.duel_players),
             "tournament": SEMIFINALS[0],
-        }.get(self.selected_arena)
+        }.get(self.selected_mode)
+        self.solo_profile = self.selected_profile if self.selected_mode == "hexnet" else None
+        self.neural_players = {}
+        if self.solo_profile:
+            self.neural_players[self.solo_profile] = HexNetPlayer(self.solo_profile)
+        elif self.match_players and self.arena_hexnet:
+            self.neural_players = {name: HexNetPlayer(name) for name in PROFILES}
         self.start_board(self.selected_size)
 
     def start_board(self, size):
@@ -277,14 +292,24 @@ class HexApp:
             return
         name = self.player_name(self.game.current_player)
         if self.ai_future is None and now >= self.ai_due:
-            strategy = PLAYERS[name] if self.match_players else choose_action
-            self.ai_future = self.executor.submit(trace_decision, strategy, copy.deepcopy(self.game))
+            board = copy.deepcopy(self.game)
+            if name in self.neural_players:
+                self.ai_future = self.executor.submit(self.neural_players[name], board)
+            else:
+                strategy = PLAYERS[name] if self.match_players else choose_action
+                self.ai_future = self.executor.submit(trace_decision, strategy, board)
         if now >= self.ai_due and self.ai_future is not None and self.ai_future.done():
             future = self.ai_future
             self.ai_future = None
             try:
                 action, trace = future.result()
+            except ImportError as error:
+                self.ai_error = f"{error.name} indisponible. Installez les dépendances du projet."
+                return
             except Exception:
+                if name in self.neural_players:
+                    self.ai_error = f"HexNet · {name} indisponible. Vérifiez les poids dans le trainer."
+                    return
                 self.ai_error = "{} a rencontré une erreur.".format(name)
                 return
             if isinstance(action, str) and action == "swap" and self.game.swap():
@@ -299,9 +324,25 @@ class HexApp:
             self.decisions[name] = (action, trace)
             self.after_action()
 
+    def open_trainer(self):
+        from hextrainer import MAX_SIZE
+
+        if self.trainer and self.trainer.poll() is None:
+            self.toast("Le centre d’entraînement est déjà ouvert.")
+            return
+        size = self.custom_size if self.custom_size_selected else self.selected_size
+        if not size or size > MAX_SIZE:
+            self.toast(f"Pour l’entraînement, choisissez une taille impaire de 3 à {MAX_SIZE}.")
+            return
+        script = Path(__file__).resolve().parent.parent / "trainer.py"
+        self.trainer = subprocess.Popen([sys.executable, str(script), "--taille", str(size),
+                                         "--joueur", self.selected_profile])
+
     def activate(self, key):
         if key == "help":
             self.show_help = True
+        elif key == "trainer":
+            self.open_trainer()
         elif key == "decision_view" and self.decision_view is None:
             try:
                 self.decision_view = DecisionView(self.font)
@@ -330,8 +371,12 @@ class HexApp:
             self.custom_size_selected = True
             self.editing_size = True
         elif key in MODES:
-            self.selected_ai = key == "ai"
-            self.selected_arena = key if key in ("duel", "tournament") else None
+            self.selected_mode = key
+        elif key == "profile":
+            self.selected_profile = PROFILES[(PROFILES.index(self.selected_profile) + 1) % len(PROFILES)]
+            self.selected_mode = "hexnet"
+        elif key in ("arena_scripts", "arena_hexnet"):
+            self.arena_hexnet = key == "arena_hexnet"
         elif key in ("duel0", "duel1"):
             self.cycle_duel_player(int(key[-1]))
         elif key == "next_match":
@@ -428,6 +473,7 @@ class HexApp:
         polygon(self.canvas, BG, hex_points((48, 51), 12))
         self.text("HEX", 84, 22, 39, bold=True)
         self.text("Chaque pierre crée un lien.", 85, 72, 15, MUTED)
+        self.button("trainer", (484, 33, 160, 40), "Entraînement")
         self.button("decision_view", (658, 33, 160, 40), "Réflexion des IA",
                     enabled=self.decision_view is None)
         self.button("ai_panel", (832, 33, 154, 40), "Délai IA")
@@ -550,8 +596,13 @@ class HexApp:
             pygame.draw.rect(self.canvas, mix(COLORS[color], PANEL, 0.40), rect,
                              width=1, border_radius=12)
         polygon(self.canvas, COLORS[color], hex_points((890, y + 32), 11))
-        self.text(self.player_name(player), 912, y + 11, 17, TEXT, True)
+        name = self.player_name(player)
+        self.text(name, 912, y + 11, 17, TEXT, True)
         direction = "Haut → bas" if color == RED else "Gauche → droite"
+        if name in self.neural_players:
+            direction += " · HexNet"
+            if name in self.decisions and not self.decisions[name][1]["personal"]:
+                direction += " neuf"
         self.text(direction, 912, y + 36, 13, MUTED)
         if active:
             pygame.draw.circle(self.canvas, COLORS[color], (1115, y + 32), 4)
@@ -559,37 +610,41 @@ class HexApp:
     def draw_sidebar(self):
         self.panel((842, 122, 310, 624))
         self.text("LA PARTIE", 866, 143, 12, MUTED, True)
-        self.draw_player(RED, 175)
-        self.draw_player(BLUE, 249)
+        self.draw_player(RED, 166)
+        self.draw_player(BLUE, 238)
         now = self.finished_at if self.finished_at is not None else pygame.time.get_ticks()
         seconds = (now - self.started_at) // 1000
-        self.text("{:02d}:{:02d}".format(seconds // 60, seconds % 60), 866, 337,
-                  21, TEXT, True)
-        self.text("TEMPS", 866, 367, 10, FAINT, True)
-        self.text(str(len(self.game.moves)), 1046, 337, 21, TEXT, True)
-        self.text("COUPS", 1046, 367, 10, FAINT, True)
-        pygame.draw.line(self.canvas, LINE, (866, 397), (1128, 397))
-        self.text("PROCHAINE PARTIE", 866, 418, 11, MUTED, True)
-        self.text("Taille du plateau", 866, 442, 14, TEXT)
+        self.text("TEMPS", 866, 321, 11, MUTED, True)
+        self.text("{:02d}:{:02d}".format(seconds // 60, seconds % 60), 918, 315, 19, TEXT, True)
+        self.text("COUPS", 1020, 321, 11, MUTED, True)
+        self.text(str(len(self.game.moves)), 1076, 315, 19, TEXT, True)
+        pygame.draw.line(self.canvas, LINE, (866, 348), (1128, 348))
+        self.text("PROCHAINE PARTIE", 866, 362, 11, MUTED, True)
         for i, size in enumerate((5, 7, 9, 11)):
-            self.button("size" + str(size), (866 + i * 67, 462, 61, 30),
+            self.button("size" + str(size), (866 + i * 67, 383, 61, 30),
                         "{}×{}".format(size, size),
                         not self.custom_size_selected and self.selected_size == size)
         value = self.custom_size_text[-5:] or "…"
         if self.editing_size:
             value = self.custom_size_text[-5:] + "|"
-        self.button("custom_size", (866, 498, 62, 28), value, self.custom_size_selected)
+        self.button("custom_size", (866, 419, 62, 28), value, self.custom_size_selected)
         invalid = self.custom_size_selected and self.custom_size is None
         hint = "Saisissez un impair ≥ 3" if invalid else "Taille libre · impair ≥ 3"
-        self.text(hint, 936, 504, 12, CORAL if invalid else MUTED)
-        selected_mode = self.selected_arena or ("ai" if self.selected_ai else "local")
-        for i, (mode, label) in enumerate(MODES.items()):
-            self.button(mode, (866 + i % 2 * 135, 532 + i // 2 * 34, 127, 29),
-                        label, mode == selected_mode)
-        if self.selected_arena == "duel":
+        self.text(hint, 936, 425, 12, CORAL if invalid else MUTED)
+        for i, mode in enumerate(("local", "ai", "hexnet", "profile", "duel", "tournament")):
+            label = self.selected_profile + "  ›" if mode == "profile" else MODES[mode]
+            self.button(mode, (866 + i % 2 * 135, 457 + i // 2 * 36, 127, 30),
+                        label, mode == self.selected_mode)
+        if self.selected_mode in ("duel", "tournament"):
+            self.button("arena_scripts", (866, 565, 127, 30), "IA · scripts", not self.arena_hexnet)
+            self.button("arena_hexnet", (1001, 565, 127, 30), "IA · HexNet", self.arena_hexnet)
+        elif self.selected_mode == "hexnet":
+            self.text("Sans sauvegarde locale, ce profil", 866, 577, 14, MUTED)
+            self.text("joue avec un réseau non entraîné.", 866, 598, 14, MUTED)
+        if self.selected_mode == "duel":
             for slot, player in enumerate(self.duel_players):
                 self.button("duel" + str(slot), (866 + slot * 135, 600, 127, 30),
-                            "{} ↻".format(player))
+                            "{}  ›".format(player))
         self.button("new", (866, 638, 262, 40), "Nouvelle partie", primary=True,
                     enabled=not invalid)
         if self.tournament_results and self.game.winner and len(self.tournament_results) < 3:
@@ -642,7 +697,7 @@ class HexApp:
             self.text("Recommencer la partie ?", 350, 290, 26, TEXT, True)
             self.text("La partie en cours sera remplacée par un plateau", 350, 345, 17, MUTED)
             self.text("{} × {}, {}.".format(self.selected_size, self.selected_size,
-                      MODES[self.selected_arena or ("ai" if self.selected_ai else "local")]),
+                      MODES[self.selected_mode]),
                       350, 373, 17, MUTED)
             self.button("cancel_restart", (350, 451, 220, 46), "Continuer la partie")
             self.button("confirm_restart", (590, 451, 240, 46), "Recommencer", primary=True)
@@ -690,7 +745,7 @@ class HexApp:
                             for color in (RED, BLUE) if self.match_players
                             or (self.versus_ai and self.game.owners[color] == 2))
             active = self.player_name(self.game.current_player) if self.ai_turn else None
-            self.decision_view.present(players, active, self.decisions)
+            self.decision_view.present(players, active, self.decisions, bool(self.neural_players))
 
     def close_decision_view(self):
         if self.decision_view is not None:

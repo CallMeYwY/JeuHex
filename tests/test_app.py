@@ -1,9 +1,11 @@
 """Contrôles d'intégration graphiques, exécutables sans fenêtre."""
 
 import os
+import tempfile
 import time
 import unittest
 from concurrent.futures import Future
+from unittest.mock import patch
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -148,7 +150,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(self.app.game.current_player, 1)
 
     def test_restart_while_ai_is_working_ignores_old_result(self):
-        self.app.selected_ai = True
+        self.app.activate("ai")
         self.app.new_game()
         self.app.game.play(0, 0)
         self.app.ai_due = 0
@@ -182,6 +184,51 @@ class InterfaceTests(unittest.TestCase):
         self.click(self.app.layout.center(2, 2))
         self.assertFalse(self.app.game.moves)
         self.assertIn(self.finish_ai_match(), players)
+
+    def test_hexnet_solo_and_trainer_use_selected_profile_and_size(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+                os.environ, {"HEXTRAINER_SAUVEGARDES": folder}):
+            self.click_button("size7")
+            self.click_button("profile")
+            self.assertEqual(self.app.selected_profile, "user2")
+            with patch("hexgame.app.subprocess.Popen") as launch:
+                self.click_button("trainer")
+                self.assertEqual(launch.call_args.args[0][-4:], ["--taille", "7", "--joueur", "user2"])
+            self.click_button("new")
+            self.click_button("profile")  # La sélection suivante ne change pas la partie en cours.
+            self.assertEqual(self.app.player_name(2), "user2")
+            self.click(self.app.layout.center(3, 3))
+            deadline = time.monotonic() + 10
+            while self.app.ai_turn and time.monotonic() < deadline:
+                self.app.ai_due = 0
+                self.app.update()
+                self.assertFalse(self.app.ai_error)
+                time.sleep(0.001)
+            self.assertTrue(self.app.decisions["user2"][1]["neural"])
+            self.assertFalse(self.app.decisions["user2"][1]["personal"])
+            self.click_button("undo")
+            self.click_button("ai")
+            self.click_button("new")
+            self.assertFalse(self.app.neural_players)
+            self.assertEqual(self.app.player_name(2), "Ordinateur")
+            self.assertFalse(os.listdir(folder))
+
+    def test_hexnet_tournament_with_decision_view(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+                os.environ, {"HEXTRAINER_SAUVEGARDES": folder}):
+            for key in ("size5", "tournament", "arena_hexnet", "new", "decision_view"):
+                self.click_button(key)
+            for match in range(3):
+                if match:
+                    self.click_button("next_match")
+                self.finish_ai_match()
+                self.app.present()
+                self.assertEqual(set(self.app.decisions), set(self.app.match_players))
+                for _, trace in self.app.decisions.values():
+                    self.assertTrue(trace["neural"])
+                    self.assertNotIn("paths", trace)
+            self.assertEqual(len(self.app.tournament_results), 3)
+            self.assertFalse(os.listdir(folder))
 
     def test_separate_window_shows_both_duelists_and_closes_independently(self):
         self.click_button("size5")
