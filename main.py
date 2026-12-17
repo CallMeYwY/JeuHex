@@ -1,4 +1,4 @@
-"""Jeu de Hex à deux joueurs ou contre un ordinateur neuronal."""
+"""Jeu de Hex à deux joueurs ou contre un ordinateur à règles."""
 
 import argparse
 import os
@@ -11,7 +11,7 @@ def main():
     parser.add_argument("--size", type=int, choices=(3, 5, 7, 9, 11), default=9,
                         help="taille du plateau (9 par défaut)")
     parser.add_argument("--ai", action="store_true",
-                        help="jouer contre l'ordinateur neuronal")
+                        help="jouer contre l'ordinateur à règles")
     args = parser.parse_args()
     try:
         from hexgame.app import HexApp

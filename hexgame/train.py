@@ -6,6 +6,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+if __package__:
+    from .hexnet import HexNet
+else:  # python hexgame/train.py
+    from hexnet import HexNet
+
 TAILLE = 7
 ROUGE, BLEU = 1, -1
 VOISINS = [(-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0)]
@@ -64,27 +69,6 @@ def encoder(plateau, joueur):
     return torch.from_numpy(x)
 
 # ---------- Modèle ----------
-class HexNet(nn.Module):
-    """Aucune couche ne dépend de TAILLE : les mêmes poids
-    fonctionnent en 7x7, 11x11, 15x15..."""
-    def __init__(self, canaux=32, nb_couches=6):
-        super().__init__()
-        self.entree = nn.Conv2d(3, canaux, kernel_size=3, padding=1)
-        self.couches = nn.ModuleList(
-            [nn.Conv2d(canaux, canaux, kernel_size=3, padding=1) for _ in range(nb_couches - 1)]
-        )
-        self.tete_politique = nn.Conv2d(canaux, 1, kernel_size=1)
-        self.tete_valeur = nn.Linear(canaux, 1)
-
-    def forward(self, x):
-        x = F.relu(self.entree(x))
-        for couche in self.couches:
-            x = F.relu(couche(x))
-        politique = self.tete_politique(x).flatten(1)       # un score par case
-        moyenne = x.mean(dim=(2, 3))                         # canaux nombres, quelle que soit la taille
-        valeur = torch.tanh(self.tete_valeur(moyenne))
-        return politique, valeur.squeeze(1)
-
 class ModeleExistant(nn.Module):
     """ResNet-18 de torchvision, sans poids entraînés, adapté au plateau.
     Attention : sa dernière couche dépend de TAILLE, il ne se transfère pas
